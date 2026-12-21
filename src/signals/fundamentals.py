@@ -431,7 +431,7 @@ def build(sh: pd.DataFrame, z1: pd.DataFrame, fr: pd.DataFrame, spx: pd.Series, 
                 "p90": round(float(y.quantile(.9)), 1)}
     zones = []
     for key, _, lo, hi in M.ZONES:
-        mask = (d.s >= lo) & (d.s < hi)
+        mask = M.zone_mask(d.s, key, lo, hi)
         zones.append({"key": key, "label": ZONE_LABEL[key], "lo": lo, "hi": min(hi, 100), "months": int(mask.sum()),
                       "h": {h: stats(d.loc[mask, h]) for h in HZ.values()}})
     odds = {"since": d.index[0].date().isoformat(), "months": int(len(d)), "zones": zones,
@@ -469,6 +469,11 @@ def build(sh: pd.DataFrame, z1: pd.DataFrame, fr: pd.DataFrame, spx: pd.Series, 
         "expected": {"mid": round(float(np.mean(mids)), 1), "low": round(min(pa + pb), 1), "high": round(max(pa + pb), 1),
                      "models": len(pa) + len(pb)},
         "record": rec_blend,
+        # These are realized errors, distinct from the range of model estimates.
+        "errors": None if len(err) < 30 else {
+            "n": len(err), "from": err.index[0].year, "to": err.index[-1].year,
+            "p10": round(float(err.quantile(.1)), 2), "p90": round(float(err.quantile(.9)), 2),
+        },
         "recent_bias": None if len(recent) < 24 else {"mean": round(float(recent.mean()), 1), "from": recent.index[0].year,
                                                       "to": recent.index[-1].year},
         "peak_2000": None if peak.empty else {"score": round(float(peak.max()), 1), "date": peak.idxmax().date().isoformat()},

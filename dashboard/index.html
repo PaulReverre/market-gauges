@@ -200,6 +200,7 @@ footer { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--ring);
   .pill .lbl { display: none; } .cat.untested { grid-template-columns: minmax(0, 1fr); gap: 2px 0; } .cat.untested span:nth-child(even) { margin-bottom: 10px; }
 }
 </style>
+<link rel="stylesheet" href="decisions.css">
 </head>
 <body>
 <header class="top">
@@ -214,14 +215,17 @@ footer { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--ring);
   </div>
 </header>
 <main class="wrap">
-  <div class="hero"><div><h1>Is it time to buy, or time to be careful?</h1><p>Two gauges rank today's fear against history, the third ranks how expensive stocks are. Each shows what the market actually did after readings like this one. Select a gauge to see what is behind it.</p></div>
-    <div class="keyline"><span>Fear or cheap · buy</span><span class="ramp"></span><span>Complacent or expensive · caution</span></div></div>
+  <div class="hero"><div><h1>Market sentiment and entry risk</h1><p>Select a gauge to compare first entries, review downside risk and test the timing of purchases. Fundamentals cover the next decade.</p></div>
+    <div class="keyline"><span>Fear or cheap</span><span class="ramp"></span><span>Complacent or expensive</span></div></div>
+  <div class="notice" id="notice" hidden></div>
   <div class="alerts" id="alerts" hidden></div>
   <div class="tiles" id="tiles"><div class="empty">Loading…</div></div>
   <div class="detail" id="detail" hidden></div>
   <footer id="foot"></footer>
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="reference.js"></script>
+<script src="decisions.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
 <script>
 "use strict";
@@ -241,7 +245,7 @@ const fval = (i, v = i.value) => v == null ? "—" : (v < 0 ? "−" : "") + Math
 const sw = key => `<i class="sw" style="background:var(${ZC[key]})"></i>`;
 const dots = g => { const n = (GRADE[g] || GRADE.none)[0]; return `<span class="dots" aria-hidden="true">${"●".repeat(n)}<i>${"●".repeat(3 - n)}</i></span> <span class="grade">${(GRADE[g] || GRADE.none)[1]}</span>`; };
 const bname = g => g.id === "ai" ? "the semiconductor index" : "the S&P 500";
-const signal = z => z.key === "buy" ? `<span class="chip">Buy zone</span>` : z.key === "caution" ? `<span class="chip">Caution zone</span>` : `<span class="chip quiet">No signal</span>`;
+const signal = z => `<span class="chip ${["buy","caution"].includes(z.key)?"":"quiet"}">${actionLabel(z)}</span>`;
 const thr = id => (D.alerts && D.alerts.thresholds && D.alerts.thresholds[id]) || { below: 10, above: 90 };
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2600); }
 
@@ -251,7 +255,7 @@ function dial(g) {
   const pt = (s, rad = r) => { const a = Math.PI * (1 - s / 100); return [(cx + rad * Math.cos(a)).toFixed(2), (cy - rad * Math.sin(a)).toFixed(2)]; };
   const arcs = ZONES.map(([k, lo, hi]) => { const a = pt(lo + (lo > 0 ? gap / 2 : 0)), b = pt(hi - (hi < 100 ? gap / 2 : 0)); return `<path d="M${a[0]} ${a[1]} A${r} ${r} 0 0 1 ${b[0]} ${b[1]}" fill="none" stroke="var(${ZC[k]})" stroke-width="13" opacity="${k === g.zone.key ? 1 : .42}"/>`; }).join("");
   const tick = (s, lab) => { const a = pt(s, r + 10), b = pt(s, r + 18); return `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="var(--ink-2)" stroke-width="2" stroke-linecap="round"><title>${lab}</title></line>`; };
-  return `<svg viewBox="0 0 220 128" role="img" aria-label="Score ${g.score.toFixed(0)} of 100, ${esc(g.zone.label)}">${arcs}${t ? tick(t.below, "Alert at or below " + t.below) + tick(t.above, "Alert at or above " + t.above) : ""}
+  return `<svg viewBox="0 0 220 128" role="img" aria-label="Score ${esc(scoreText(g.score))} of 100, ${esc(g.zone.label)}">${arcs}${t ? tick(t.below, "Alert at or below " + t.below) + tick(t.above, "Alert at or above " + t.above) : ""}
     <g class="needle" style="--rot:${(g.score * 1.8).toFixed(1)}deg${firstPaint ? "" : ";animation:none"}"><path d="M${cx - r + 20} ${cy} L${cx} ${cy - 3.6} L${cx + 9} ${cy} L${cx} ${cy + 3.6} Z" fill="var(--ink)"/></g>
     <circle cx="${cx}" cy="${cy}" r="7" fill="var(--surface)" stroke="var(--ink)" stroke-width="2.5"/>
     <text x="${cx - r}" y="${cy + 15}" text-anchor="middle" font-size="10" fill="var(--muted)">0</text><text x="${cx + r}" y="${cy + 15}" text-anchor="middle" font-size="10" fill="var(--muted)">100</text></svg>`;
@@ -265,13 +269,20 @@ function spark(vals, id) {
 }
 
 function gaugeTile(g) {
-  const z = g.now.zone.h["3m"], b = g.now.base["3m"];
-  const stats = z ? `<div class="stat"><b>${z.hit}%</b><span>up 3 months later</span><small>any day ${b.hit}%</small></div><div class="stat"><b>${sgn(z.median)}</b><span>median 3-month return</span><small>any day ${sgn(b.median)}</small></div>` : `<div class="stat" style="grid-column:1/-1"><span>Too few past readings in this zone to say.</span></div>`;
+  const d=studyFor(g), archiveDays=d.legacy && !d.modes.first[g.zone.key];
+  const z=(archiveDays?d.modes.days:d.modes.first)[g.zone.key]?.["3m"];
+  const b=(archiveDays?g.odds.base:d.base.all)["3m"];
+  const sample=archiveDays ? `${z?.n || 0} index days · signal close` :
+    `${z?z.n+" completed first entries":"First entries"} · ${d.legacy?d.reference.asset+" · next close":"next close"}`;
+  const stats=z?`<div class="stat"><b>${dec(z.hit)}</b><span>positive after 3 months</span><small>Any day ${dec(b?.hit)}</small></div>
+    <div class="stat"><b>${fmt(z.median)}</b><span>median 3-month return</span><small>Any day ${fmt(b?.median)}</small></div>`:
+    `<div class="stat" style="grid-column:1/-1"><span>No completed first entries available for this zone.</span></div>`;
   return `<button class="tile" type="button" data-view="${g.id}" aria-expanded="${view === g.id}" style="--zc:var(${ZC[g.zone.key]})">
     <div class="thead"><span class="tn">${esc(g.name)}</span><span class="th">next 1–12 months</span></div>
     <div class="dial">${dial(g)}</div>
-    <div class="read"><span class="val">${g.score.toFixed(0)}<small>/ 100</small></span><div class="zrow"><span class="zchip">${sw(g.zone.key)}${esc(g.zone.label)}</span>${signal(g.zone)}</div></div>
-    <div class="stats" title="What ${esc(bname(g))} did after past readings in this zone">${stats}</div>
+    <div class="read"><span class="val">${esc(scoreText(g.score))}<small>/ 100</small></span><div class="zrow"><span class="zchip">${sw(g.zone.key)}${esc(g.zone.label)}</span>${signal(g.zone)}</div></div>
+    <div class="overline">${sample}</div>
+    <div class="stats">${stats}</div>
     <div class="tfoot"><div class="d"><span>1D <b>${sgn(g.chg.d1, 0, "")}</b></span><span>1W <b>${sgn(g.chg.w1, 0, "")}</b></span><span>1M <b>${sgn(g.chg.m1, 0, "")}</b></span></div><div class="spark">${spark(g.spark, g.id)}</div></div>
   </button>`;
 }
@@ -284,7 +295,8 @@ function fundTile(F) {
     <div class="thead"><span class="tn">Fundamentals</span><span class="th">valuation · next 5–10 years</span></div>
     <div class="dial">${dial(F)}</div>
     <div class="read"><span class="val">${F.score.toFixed(0)}<small>/ 100</small></span><div class="zrow"><span class="zchip">${sw(F.zone.key)}${esc(F.zone.label)}</span><span class="chip quiet">Not a timing signal</span></div></div>
-    <div class="stats"><div class="stat" title="Average of ${e.models} forecasts: five valuation measures, each read against two yardsticks"><b>${sgn(e.mid)}</b><span>a year expected over the next 10 years</span><small>long-run average ${sgn(F.hist_avg)}</small></div><div class="stat" title="The same five measures judged against all history since 1951, and against their own last ${v.era.years} years"><b>${sgn(v.history.pred, 1, "")} to ${sgn(v.era.pred)}</b><span>depending on the yardstick: all history, or the last ${v.era.years} years</span>${F.treasury10 != null ? `<small>10-year Treasury ${F.treasury10.toFixed(1)}%</small>` : ""}</div></div>
+    <div class="overline">Ten-year outlook · nominal total return</div>
+    <div class="stats"><div class="stat" title="Average of ${e.models} forecasts: five valuation measures, each read against two yardsticks"><b>${sgn(e.mid)}</b><span>annual estimate</span><small>long-run average ${sgn(F.hist_avg)}</small></div><div class="stat" title="The same five measures judged against all history since 1951, and against their own last ${v.era.years} years"><b>${sgn(v.history.pred, 1, "")} to ${sgn(v.era.pred)}</b><span>two valuation estimates</span>${F.treasury10 != null ? `<small>10-year Treasury ${F.treasury10.toFixed(1)}%</small>` : ""}</div></div>
     <div class="tfoot"><div class="d"><span>1M <b>${sgn(F.chg.m1, 0, "")}</b></span><span>1Y <b>${sgn(F.chg.y1, 0, "")}</b></span><span>5Y <b>${sgn(F.chg.y5, 0, "")}</b></span></div><div class="spark">${spark(F.spark, "fund")}</div></div>
   </button>`;
 }
@@ -295,31 +307,10 @@ function renderTiles() {
   document.querySelectorAll(".tile[data-view]").forEach(b => b.onclick = () => { jump = view !== b.dataset.view; location.hash = view === b.dataset.view ? "" : b.dataset.view; });
   const act = (D.alerts && D.alerts.active) || [], el = $("#alerts");
   el.hidden = !act.length;
-  el.innerHTML = act.map(a => `<div class="alert" style="--zc:var(${a.kind === "below" ? "--z1" : "--z5"})"><span class="bell"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.8 10.6a.6.6 0 0 0 .5.9h9.4a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.4 12.7a1.7 1.7 0 0 0 3.2 0z"/></svg></span><span><b>${a.kind === "below" ? "Buy alert" : "Caution alert"}: ${esc(a.name)} at ${a.score.toFixed(0)}</b>, ${a.kind === "below" ? "at or below" : "at or above"} your threshold of ${a.threshold}${a.days > 1 ? ` for ${a.days} sessions` : ""}. <a href="#${a.gauge}">See what followed past readings</a></span></div>`).join("");
+  el.innerHTML = act.map(a => `<div class="alert" style="--zc:var(${a.kind === "below" ? "--z1" : "--z5"})"><span class="bell"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.8 10.6a.6.6 0 0 0 .5.9h9.4a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.4 12.7a1.7 1.7 0 0 0 3.2 0z"/></svg></span><span><b>${a.kind === "below" ? "Fear alert" : "Exposure review"}: ${esc(a.name)} at ${esc(scoreText(a.score))}</b>, ${a.kind === "below" ? "at or below" : "at or above"} your threshold of ${a.threshold}${a.days > 1 ? ` for ${a.days} sessions` : ""}. <a href="#${a.gauge}">See what followed past readings</a></span></div>`).join("");
 }
 
 /* ---------------------------------------------------------------- detail */
-function oddsTable(g) {
-  const cell = s => s ? `<td title="Average ${sgn(s.mean)} · middle 80% of outcomes ${sgn(s.p10)} to ${sgn(s.p90)} · ${s.n.toLocaleString()} days">${sgn(s.median)}<small>${s.hit}% up</small><i class="hb"><b style="width:${s.hit}%"></b></i></td>` : `<td class="muted">—</td>`;
-  const rows = g.odds.zones.map(z => `<tr class="${z.key === g.zone.key ? "now" : ""}" style="--zc:var(${ZC[z.key]})"><td><span class="zl">${sw(z.key)}${esc(z.label)} <small class="muted">${z.lo}–${z.hi}</small></span>${z.key === g.zone.key ? `<span class="badge">now</span>` : ""}</td><td>${z.episodes}<small>${z.days.toLocaleString()} days</small></td>${HZ.map(h => cell(z.h[h])).join("")}</tr>`).join("");
-  return `<div class="card scroll"><table><thead><tr><th>Score zone</th><th>Episodes</th>${HZ.map(h => `<th>${HNAME[h]} later</th>`).join("")}</tr></thead><tbody>${rows}<tr class="allrow"><td>Any day</td><td><small>${g.odds.days.toLocaleString()} days</small></td>${HZ.map(h => cell(g.odds.base[h])).join("")}</tr></tbody></table></div>
-  <p class="note">Median price return of ${esc(bname(g))} after every day the score sat in each zone, and how often it was positive (the bar), since ${fdate(g.odds.since, { year: "numeric" })}. Inside the extreme zones the scale is stretched so its ends stay rare: 5 means more fearful than 97.5% of past days, 1 more fearful than 99.9%. Hover a cell for the average and the range. Windows overlap, so days within an episode are not independent: the episode count is the honest sample size.</p>`;
-}
-
-function evCard(title, e, want, benchmark) {
-  const h = e.h["3m"]; if (!h) return "";
-  const ok = want === "above" ? h.excess > 0 : h.excess < 0, verb = want === "above" ? "beat" : "lagged";
-  const halves = h.pre != null && h.post != null ? ` Before 2010: ${sgn(h.pre, 1, "")} pts; since: ${sgn(h.post, 1, "")} pts.` : h.post != null ? ` All of this history is after 2008.` : "";
-  const p = e.p == null ? "" : ` Chance of a gap this large by luck: ${e.p < 0.01 ? "under 1%" : Math.round(e.p * 100) + "%"}.`;
-  return `<div class="card evc"><h4>${title} ${dots(e.grade)}</h4>${e.episodes} episodes. Three months later ${esc(benchmark)} ${ok ? verb : "did not " + (want === "above" ? "beat" : "lag")} its average by ${Math.abs(h.excess).toFixed(1)} points (${sgn(h.mean)} vs ${sgn(h.base_mean)}), up ${h.hit}% of the time vs ${h.base_hit}%.${halves}${p}</div>`;
-}
-
-function checkCard(c, g) {
-  const row = r => `<tr><td style="white-space:normal">${esc(r.key === "yes" ? c.yes : c.no)}<small>${r.episodes} episodes · ${r.days} days</small></td>${HZ.map(h => r.h[h] ? `<td>${sgn(r.h[h].mean)}<small>${r.h[h].hit}% up</small></td>` : "<td>—</td>").join("")}</tr>`;
-  return `<div class="card evc wide"><h4>${esc(c.name)} <span class="chip quiet">${c.flag ? "Blowing out now" : "Calm now"} · ${c.now}th percentile</span></h4>The buy zone was worth much less when credit markets were breaking at the same time, as in 2001 and 2008. Average return of ${esc(bname(g))} after buy-zone days:
-    <div class="scroll"><table class="mini"><thead><tr><th>Buy-zone days with…</th>${HZ.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${c.rows.map(row).join("")}</tbody></table></div><p class="note" style="margin-top:6px">${esc(c.note)} High-yield and Baa spreads are under "Tested, not scored".</p></div>`;
-}
-
 function indRow(i, cols) {
   const open = openInd === i.id, stale = i.stale ? `<span class="badge">stale</span>` : "";
   let h = `<tr class="ind ${open ? "open" : ""}" data-ind="${i.id}" tabindex="0" aria-expanded="${open}"><td><span class="car">›</span> ${esc(i.name)}${stale}</td><td>${fval(i)}</td><td>${i.score == null ? "—" : `<span class="pos" title="${i.score.toFixed(0)} of 100 (0 = most fearful reading in its history)"><span class="mark" style="left:${i.score}%"></span></span>`}</td><td>${i.score == null ? "—" : i.score.toFixed(0)}</td><td>${i.evidence ? dots(i.evidence.fear.grade) : `<span class="muted">too little history</span>`}</td><td class="muted">${fdate(i.as_of, { month: "short", day: "numeric" })}</td></tr>`;
@@ -341,16 +332,19 @@ function indTable(g, role) {
   const list = g.indicators.filter(i => i.role === role), cols = 6;
   const groups = role === "scored" ? g.pillars.map(p => [p.name + " · " + p.score.toFixed(0), list.filter(i => i.pillar === p.name)]) : [...new Set(list.map(i => i.pillar || "Other"))].map(n => [n, list.filter(i => (i.pillar || "Other") === n)]);
   const body = groups.map(([n, rows]) => `<tr class="grp"><td colspan="${cols}">${esc(n)}</td></tr>` + rows.map(i => indRow(i, cols)).join("")).join("");
-  return `<div class="card scroll"><table><thead><tr><th>${role === "scored" ? "Input" : "Metric"}</th><th>Now</th><th>Fear ← → Calm</th><th>Rank</th><th>Evidence as a buy signal</th><th>As of</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="card scroll"><table><thead><tr><th>${role === "scored" ? "Input" : "Metric"}</th><th>Now</th><th>Fear ← → Calm</th><th>Rank</th><th>Fear evidence · all days</th><th>Source date</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function episodesTable(g) {
-  const list = g.episodes[epSide] || [], c = v => v == null ? `<td class="muted">—</td>` : `<td>${sgn(v)}</td>`;
-  const rows = list.map(e => `<tr><td>${fdate(e.start)}${e.open ? `<span class="badge">open</span>` : ""}</td><td>${e.days}</td><td>${e.extreme.toFixed(0)}</td>${HZ.map(h => c(e[h])).join("")}<td>${sgn(e.worst)}</td></tr>`).join("");
-  return `<div class="card scroll" style="max-height:420px;overflow-y:auto"><table><thead><tr><th>First day in zone</th><th>Days</th><th>${epSide === "buy" ? "Lowest" : "Highest"} score</th>${HZ.map(h => `<th>+${h}</th>`).join("")}<th>Worst point, next 6m</th></tr></thead><tbody>${rows || `<tr><td colspan="8" class="muted">None yet.</td></tr>`}</tbody></table></div>
-  <p class="note">Price return of ${esc(bname(g))} from the close of the first day in the zone. Visits less than a month apart count as one episode. "Worst point" is the lowest close over the following six months, relative to that first day.</p>`;
+  const rows=(g.episodes[epSide]||[]).map(e=>{
+    const v=e.next||e;
+    return `<tr><td>${fdate(e.start)}${e.open?'<span class="badge">open</span>':""}</td>
+      <td>${e.next?(v.date?fdate(v.date):"Pending"):fdate(e.start)}</td><td>${e.days}</td>
+      ${HZ.map(h=>`<td>${fmt(v[h])}</td>`).join("")}<td>${fmt(v["6m"]==null?null:v.worst)}</td></tr>`;
+  }).join("");
+  return `<div class="card scroll" style="max-height:420px;overflow-y:auto"><table><thead><tr><th>Signal</th><th>Entry</th><th>Days in zone</th>${HZ.map(h=>`<th>+${h}</th>`).join("")}<th>6M low</th></tr></thead><tbody>${rows||'<tr><td colspan="8">No entries yet.</td></tr>'}</tbody></table></div>
+    <p class="note">Index price returns from the ${g.decision?"next trading":"signal"} close. The low requires a complete 126-session window. Missing outcomes are marked N/A.</p>`;
 }
-
 function aiContext() {
   const A = D.ai_context || {}, rows = (A.companies || []).slice();
   if (sortKey) rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; if (x == null) return 1; if (y == null) return -1; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
@@ -367,19 +361,22 @@ function aiContext() {
 
 const folds = new Set();
 function gaugeDetail(g) {
-  const cov = g.coverage.live < g.coverage.of ? ` Only ${g.coverage.live} of ${g.coverage.of} inputs are live.` : "", z3 = g.now.zone.h["3m"], t = thr(g.id);
-  const nav = [["sec-odds", "What happened next"], ["sec-hist", "History"], ["sec-in", "Inputs"], ["sec-ctx", "Tested, not scored"], ["sec-ep", "Past signals"]].concat(g.id === "ai" ? [["sec-co", "AI companies"], ["sec-cat", "Catalysts"], ["sec-gpu", "GPU prices"]] : []);
-  return `<div class="dcard" style="--zc:var(${ZC[g.zone.key]})"><div class="dhead"><h2>${esc(g.name)}</h2><span class="zchip">${sw(g.zone.key)}${g.score.toFixed(1)} · ${esc(g.zone.label)}</span>${signal(g.zone)}<a class="x pill" href="#">Close</a></div>
-  <p class="dsub">${g.zone_days} session${g.zone_days === 1 ? "" : "s"} in this zone. ${esc(g.benchmark)} ${g.price.toLocaleString()}, ${sgn(g.price_chg.d1, 2)} on the day, ${sgn(g.price_chg.from_high)} from its 52-week high.${cov}${z3 ? ` In this zone the middle 80% of 3-month outcomes ran from <b>${sgn(z3.p10)}</b> to <b>${sgn(z3.p90)}</b>.` : ""} You are alerted at <b>${t.below}</b> or lower and <b>${t.above}</b> or higher.</p>
+  const cov = ` ${g.coverage.live} of ${g.coverage.of} ranked inputs available as of ${fdate(g.as_of)}.`, t = thr(g.id);
+  const nav = [["sec-odds", "Entry outcomes"], ["sec-stage", "Staged entry"], ["sec-hist", "History"], ["sec-in", "Inputs"], ["sec-ctx", "Tested, not scored"], ["sec-ep", "Past signals"]].concat(g.id === "ai" ? [["sec-co", "AI companies"], ["sec-cat", "Catalysts"], ["sec-gpu", "GPU prices"]] : []);
+  return `<div class="dcard" style="--zc:var(${ZC[g.zone.key]})"><div class="dhead"><h2>${esc(g.name)}</h2><span class="zchip">${sw(g.zone.key)}${esc(scoreText(g.score))} · ${esc(g.zone.label)}</span>${signal(g.zone)}<a class="x pill" href="#">Close</a></div>
+  <p class="dsub">${g.zone_days} session${g.zone_days === 1 ? "" : "s"} in this zone. ${esc(g.benchmark)} ${g.price.toLocaleString()}, ${sgn(g.price_chg.d1, 2)} on the day, ${sgn(g.price_chg.from_high)} from its 52-week high.${cov} Alert thresholds are <b>${t.below}</b> or lower and <b>${t.above}</b> or higher.</p>
+  ${decisionSummary(g)}
   <nav class="subnav">${nav.map(([id, n]) => `<button type="button" data-go="${id}">${n}</button>`).join("")}</nav>
-  <section class="blk" id="sec-odds" style="margin-top:0"><div class="bh"><h3>What happened next</h3><span class="sub">every day since ${fdate(g.odds.since, { year: "numeric" })}, grouped by score</span></div>${oddsTable(g)}
-    <div class="ev">${evCard("Buy side · score 10 or lower", g.evidence.fear, "above", bname(g))}${evCard("Sell side · score 90 or higher", g.evidence.calm, "below", bname(g))}${(g.checks || []).map(c => checkCard(c, g)).join("")}</div></section>
+  <section class="blk" id="sec-odds" style="margin-top:0"><div class="bh"><h3>Entry outcomes</h3><span class="sub">${g.decision?esc(g.benchmark)+" · since "+fdate(g.odds.since, {year:"numeric"}):"Historical comparison"}</span></div>
+    <div id="study" aria-live="polite"></div></section>
+  <section class="blk" id="sec-stage"><div class="bh"><h3>Immediate or staged entry?</h3></div>${stagePanel(g)}</section>
+  ${trialPanel(g)}
   <section class="blk" id="sec-hist"><div class="bh"><h3>History</h3><span class="sub">score above, ${esc(bname(g))} below</span><div class="right seg" id="rangeseg">${["1Y", "5Y", "10Y", "Max"].map(r => `<button type="button" aria-pressed="${r === range}" data-range="${r}">${r}</button>`).join("")}</div></div>
-    <div class="card"><div class="chart" id="hist"></div><div class="legend"><span><i class="sw" style="background:var(--z1)"></i>Buy zone (score ≤ 10)</span><span><i class="sw" style="background:var(--z5)"></i>Caution zone (score ≥ 90)</span><span><i class="sw" style="background:var(--z1);opacity:.35"></i>On the price chart: days spent in the buy zone</span><span><i class="ln" style="background:var(--ink-2)"></i>Dashed: your alert thresholds</span></div></div></section>
+    <div class="card"><div class="chart" id="hist"></div><div class="legend"><span><i class="sw" style="background:var(--z1)"></i>Extreme fear (score ≤ 10)</span><span><i class="sw" style="background:var(--z5)"></i>Exposure review (score ≥ 90)</span><span><i class="sw" style="background:var(--z1);opacity:.35"></i>On the price chart: fear episodes</span><span><i class="ln" style="background:var(--ink-2)"></i>Dashed: your alert thresholds</span></div></div></section>
   <section class="blk" id="sec-in"><div class="bh"><h3>What is in the score</h3><span class="sub">${g.coverage.of} inputs, each ranked against its own history · select a row for its chart and its own track record</span></div>${indTable(g, "scored")}
-    <p class="note">Rank: 0 is the most fearful reading in the input's history up to that day, 100 the calmest. The score averages the ranks within each group, then the groups, and ranks the result the same way. An input's own evidence can be weak while the combination is strong: single inputs are noisy.</p></section>
+    <p class="note">Rank: 0 is the most fearful reading in the input's history up to that day, 100 the calmest. The score averages the ranks within each group, then the groups, and ranks the result the same way. Input evidence uses all qualifying days from the signal close. The entry table above uses the selected timing rule.</p></section>
   <details class="fold" id="sec-ctx" data-fold="ctx" style="margin-top:30px"><summary>Tested, not scored <span class="sub">${g.indicators.filter(i => i.role === "context").length} metrics, with the reason each was left out</span></summary><div class="inner">${indTable(g, "context")}</div></details>
-  <details class="fold" id="sec-ep" data-fold="ep"><summary>Past signals <span class="sub">${g.episodes.buy.length} buy-zone and ${g.episodes.caution.length} caution-zone episodes</span></summary><div class="inner"><div class="seg" id="epseg" style="margin-bottom:10px"><button type="button" aria-pressed="${epSide === "buy"}" data-ep="buy">Buy zone</button><button type="button" aria-pressed="${epSide === "caution"}" data-ep="caution">Caution zone</button></div>${episodesTable(g)}</div></details>
+  <details class="fold" id="sec-ep" data-fold="ep"><summary>Past signals <span class="sub">${g.episodes.buy.length} extreme-fear and ${g.episodes.caution.length} caution-zone episodes</span></summary><div class="inner"><div class="seg" id="epseg" style="margin-bottom:10px"><button type="button" aria-pressed="${epSide === "buy"}" data-ep="buy">Extreme fear</button><button type="button" aria-pressed="${epSide === "caution"}" data-ep="caution">Exposure review</button></div>${episodesTable(g)}</div></details>
   ${g.id === "ai" ? aiContext() : ""}</div>`;
 }
 
@@ -424,13 +421,14 @@ function fundDetail(F) {
   const nav = [["sec-odds", "What happened next"], ["sec-hist", "History"], ["sec-in", "Inputs"], ["sec-ctx", "Tested, not scored"], ["sec-rej", "Also rejected"], ["sec-un", "Could not be tested"]];
   const recLine = (r, lab) => r ? `${lab} missed by <b>${r.mae.toFixed(1)}</b> points a year since ${fdate(r.from, { year: "numeric" })} (assuming the average: ${r.mae_naive.toFixed(1)})` : "";
   return `<div class="dcard" style="--zc:var(${ZC[F.zone.key]})"><div class="dhead"><h2>Fundamentals</h2><span class="zchip">${sw(F.zone.key)}${F.score.toFixed(1)} · ${esc(F.zone.label)}</span><span class="chip quiet">Not a timing signal</span><a class="x pill" href="#">Close</a></div>
-  <p class="dsub">How expensive the S&amp;P 500 is on the ${nScored} valuation measures that have predicted its returns. Each is read against two yardsticks, because they disagree today: against <b>all history since 1951</b> prices are at or near records; against <b>each measure's own last ${v.era.years} years</b> they are expensive but well short of 2000. Both have forecast about equally well, so the gauge averages them. It is slow: it says almost nothing about the next year, and it does not say a fall is near.</p>
+  <p class="dsub">The model combines ${nScored} measures of S&amp;P 500 valuation. It compares levels since 1951 with each measure’s own trailing ${v.era.years} years. The two estimates can differ substantially. Neither is a short-term forecast.</p>
   <div class="kv"><div class="card"><div class="k">Expected, next 10 years</div><div class="v num">${sgn(e.mid)}</div><div class="s">a year, average of the two yardsticks</div></div><div class="card"><div class="k">Against all history since 1951</div><div class="v num">${sgn(v.history.pred)}</div><div class="s">a year · score ${v.history.score.toFixed(0)}</div></div><div class="card"><div class="k">Against the last ${v.era.years} years</div><div class="v num">${sgn(v.era.pred)}</div><div class="s">a year · score ${v.era.score.toFixed(0)}</div></div><div class="card"><div class="k">For comparison</div><div class="v num">${sgn(F.hist_avg)}</div><div class="s">long-run average${F.treasury10 != null ? ` · 10-year Treasury ${F.treasury10.toFixed(2)}%` : ""}</div></div></div>
+  ${rec? `<div class="riskline"><b>Forecast uncertainty</b> · The model missed by ${rec.mae.toFixed(1)} percentage points a year on average across ${rec.n} overlapping ten-year windows.${F.errors?` The middle 80% of realized returns were between ${sgn(F.errors.p10,2,"")} and ${sgn(F.errors.p90,2,"")} points relative to the estimate.`:""} The two valuation estimates are not confidence bounds.</div>`:""}
   <nav class="subnav" style="margin-top:18px">${nav.map(([id, n]) => `<button type="button" data-go="${id}">${n}</button>`).join("")}</nav>
   <section class="blk" id="sec-odds" style="margin-top:0"><div class="bh"><h3>What happened next</h3><span class="sub">every month since ${fdate(F.odds.since, { year: "numeric" })}, grouped by score</span></div>
     <div class="card scroll"><table><thead><tr><th>Valuation zone</th><th>Months</th>${FH.map(h => `<th>Next ${FN[h]}</th>`).join("")}</tr></thead><tbody>${zrows}<tr class="allrow"><td>Any month</td><td>${F.odds.months}</td>${FH.map(h => cell(F.odds.base[h])).join("")}</tr></tbody></table></div>
-    <p class="note">Median S&amp;P 500 total return per year (dividends included, before inflation) after every month the score sat in each zone, and how often it was positive. Months overlap almost entirely, so each zone is really a handful of episodes: "Very expensive" with a completed decade behind it is the 2000–01 dot-com peak and nothing else${pk ? ` (score ${pk.score.toFixed(0)} in ${fdate(pk.date, { month: "long", year: "numeric" })}; today ${F.score.toFixed(0)})` : ""}.</p>
-    <div class="ev">${rec ? `<div class="card evc wide"><h4>How far to trust the 10-year estimate ${dots(rec.mae <= 0.8 * rec.mae_naive ? "strong" : rec.mae < rec.mae_naive ? "moderate" : "weak")}</h4>Tested out of sample: at each date the models were fitted only on decades that had already finished, then compared with what the next ten years delivered. ${recLine(rec, "The blended estimate")}. ${recLine(v.history.record, "The all-history yardstick")}; ${recLine(v.era.record, "the " + v.era.years + "-year yardstick").replace(/^t/, "t")}.${rb ? ` <b>It has been too pessimistic lately:</b> for decades starting ${rb.from}–${rb.to} the market ${rb.mean >= 0 ? "beat" : "fell short of"} the estimate by ${Math.abs(rb.mean).toFixed(1)} points a year. Adding that error back was tested and made past forecasts worse, so it is reported here, not built in.` : ""} Ten-year windows overlap, so all of this rests on about four independent decades.</div>` : ""}${supportCard(F)}</div></section>
+    <p class="note">Median S&amp;P 500 total return per year (dividends included, before inflation) after every month the score sat in each zone, and how often it was positive. Months overlap almost entirely. Several observations can come from the same market cycle.${pk ? ` At the dot-com peak the score reached ${pk.score.toFixed(0)} in ${fdate(pk.date, { month: "long", year: "numeric" })}.` : ""}</p>
+    <div class="ev">${rec ? `<div class="card evc wide"><h4>How far to trust the 10-year estimate ${dots(rec.mae <= 0.8 * rec.mae_naive ? "strong" : rec.mae < rec.mae_naive ? "moderate" : "weak")}</h4>Tested out of sample: at each date the models were fitted only on decades that had already finished, then compared with what the next ten years delivered. ${recLine(rec, "The blended estimate")}. ${recLine(v.history.record, "The all-history yardstick")}; ${recLine(v.era.record, "the " + v.era.years + "-year yardstick").replace(/^t/, "t")}.${rb ? ` <b>Recent forecast errors</b> For decades starting ${rb.from}–${rb.to} the market ${rb.mean >= 0 ? "beat" : "fell short of"} the estimate by ${Math.abs(rb.mean).toFixed(1)} points a year. Adding that error back was tested and made past forecasts worse, so it is reported here, not built in.` : ""} Ten-year windows overlap, so all of this rests on about four independent decades.</div>` : ""}${supportCard(F)}</div></section>
   <section class="blk" id="sec-hist"><div class="bh"><h3>History</h3><span class="sub">score above; below, what the models expected and what happened</span></div>
     <div class="card"><div class="chart" id="hist"></div><div class="legend"><span><i class="sw" style="background:var(--z1)"></i>Very cheap (score ≤ 10)</span><span><i class="sw" style="background:var(--z5)"></i>Very expensive (score ≥ 90)</span><span><i class="ln" style="background:var(--s1)"></i>Expected at the time (fitted only on finished decades, so it starts in 1983)</span><span><i class="ln" style="background:var(--s2)"></i>What the next 10 years delivered</span></div></div></section>
   <section class="blk" id="sec-in"><div class="bh"><h3>What is in the gauge</h3><span class="sub">${nScored} measures that beat the historical average at predicting 10-year returns, before and after 1988 · select a row</span></div>${fundTable(F, "scored")}
@@ -456,13 +454,13 @@ function histChart(g) {
   const dates = h.dates.slice(i0), sc = dates.map((d, i) => [d, h.score[i0 + i]]), px = dates.map((d, i) => [d, h.price[i0 + i]]);
   const first = dates[0], day = 864e5;
   const areas = g.episodes.buy.filter(e => e.end >= first).map(e => { const s = e.start < first ? first : e.start; const minEnd = new Date(new Date(s).getTime() + (range === "1Y" ? 2 : range === "5Y" ? 8 : 20) * day).toISOString().slice(0, 10); return [{ xAxis: s }, { xAxis: e.end > minEnd ? e.end : minEnd }]; });
-  const zoneOf = v => D.zones.find(z => v >= z.lo && (v < z.hi || z.hi === 100)) || D.zones[2];
+  const zoneOf = v => v<=10 ? D.zones[0] : D.zones.find(z => v >= z.lo && (v < z.hi || z.hi === 100)) || D.zones[2];
   const name = g.benchmark.split(" (")[0], log = range === "Max";
   const line = (y, lab) => ({ yAxis: y, label: { formatter: lab, position: "insideEndTop", color: c.muted, fontSize: 10 } });
   mk(el).setOption({
     animation: false, axisPointer: { link: [{ xAxisIndex: "all" }] },
     tooltip: { trigger: "axis", ...tipCommon(c), axisPointer: { type: "line", lineStyle: { color: c.muted, width: 1 } },
-      formatter: ps => { const s = ps.find(p => p.seriesIndex === 0), p = ps.find(p => p.seriesIndex === 1); const v = s && s.value[1]; return `<div style="color:${c.muted};margin-bottom:2px">${fdate((s || p).value[0])}</div>` + (v != null ? `Score <b>${v.toFixed(0)}</b> · ${zoneOf(v).label}<br>` : "") + (p && p.value[1] != null ? `${name} <b>${p.value[1].toLocaleString()}</b>` : ""); } },
+      formatter: ps => { const s = ps.find(p => p.seriesIndex === 0), p = ps.find(p => p.seriesIndex === 1); const v = s && s.value[1]; return `<div style="color:${c.muted};margin-bottom:2px">${fdate((s || p).value[0])}</div>` + (v != null ? `Score <b>${esc(scoreText(v))}</b> · ${zoneOf(v).label}<br>` : "") + (p && p.value[1] != null ? `${name} <b>${p.value[1].toLocaleString()}</b>` : ""); } },
     title: [{ text: "Score", left: 10, top: 8, textStyle: { color: c.ink2, fontSize: 12, fontWeight: 500 } }, { text: name + (log ? " (log scale)" : ""), left: 10, top: "50%", textStyle: { color: c.ink2, fontSize: 12, fontWeight: 500 } }],
     grid: [{ left: 50, right: 20, top: 32, height: "35%" }, { left: 50, right: 20, top: "57%", bottom: 30 }],
     xAxis: [{ type: "time", gridIndex: 0, ...axisCommon(c), axisLabel: { show: false }, splitLine: { show: false } }, { type: "time", gridIndex: 1, ...axisCommon(c), splitLine: { show: false } }],
@@ -528,24 +526,33 @@ function gpuChart() {
 }
 
 /* ---------------------------------------------------------------- wiring */
+let detailVersion=0;
 async function renderDetail() {
   dispose();
+  const version=++detailVersion;
   const el = $("#detail");
   if (!view) { el.hidden = true; el.innerHTML = ""; return; }
   const g = D.gauges[view];
   if (view === "fund" && !D.fundamentals) { view = null; el.hidden = true; return; }
   el.hidden = false;
   el.innerHTML = view === "fund" ? fundDetail(D.fundamentals) : gaugeDetail(g);
+  if(g) bindStudy(g);
   el.querySelectorAll("tr.ind").forEach(r => { const go = () => { openInd = openInd === r.dataset.ind ? null : r.dataset.ind; renderDetail(); }; r.onclick = go; r.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }; });
   el.querySelectorAll("#rangeseg button").forEach(b => b.onclick = () => { range = b.dataset.range; renderDetail(); });
   el.querySelectorAll("#epseg button").forEach(b => b.onclick = () => { epSide = b.dataset.ep; renderDetail(); });
   el.querySelectorAll("th.sortable").forEach(t => t.onclick = () => { const k = t.dataset.sort; if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = k === "ticker" || k === "layer" || k === "next_report" ? 1 : -1; } folds.add("co"); renderDetail(); });
-  el.querySelectorAll("details.fold").forEach(d => { if (folds.has(d.dataset.fold)) d.open = true; d.ontoggle = () => { d.open ? folds.add(d.dataset.fold) : folds.delete(d.dataset.fold); if (d.dataset.fold === "gpu" && d.open) gpuChart(); if (d.open) charts.forEach(c => c.resize()); }; });
+  el.querySelectorAll("details.fold").forEach(d => { if (folds.has(d.dataset.fold)) d.open = true; d.ontoggle = () => { d.open ? folds.add(d.dataset.fold) : folds.delete(d.dataset.fold); if (d.dataset.fold === "gpu" && d.open && window.echarts) gpuChart(); if (d.open) charts.forEach(c => c.resize()); }; });
   el.querySelectorAll(".subnav button").forEach(b => b.onclick = () => { const t = document.getElementById(b.dataset.go); if (!t) return; if (t.tagName === "DETAILS") t.open = true; t.scrollIntoView({ behavior: "smooth", block: "start" }); });
   if (!H) { try { H = await (await fetch("../data/signals_history.json?t=" + encodeURIComponent(D.generated_at))).json(); } catch (e) { H = null; } }
-  if (view === "fund") fundChart(); else histChart(g);
-  indChart(g);
-  gpuChart();
+  if (version!==detailVersion) return;
+  if (g && !g.decision && H && el.querySelector(".decision")) {
+    el.querySelector(".decision").outerHTML=decisionSummary(g);
+  }
+  if (window.echarts && H) {
+    if (view === "fund") fundChart(); else histChart(g);
+    indChart(g);
+    gpuChart();
+  } else if (H) offlineCharts(g); else el.querySelectorAll(".chart").forEach(n=>{n.style.height="auto";n.textContent="Historical chart unavailable.";});
   if (jump) el.scrollIntoView({ behavior: "smooth", block: "start" });
   jump = false;
 }
@@ -553,19 +560,27 @@ async function renderDetail() {
 function renderMeta() {
   $("#asof").innerHTML = `Close of <b>${fdate(D.as_of, { month: "short", day: "numeric" })}</b>`;
   const bad = D.sources.filter(s => !s.ok);
-  $("#srcdot").className = "sdot " + (bad.length ? "warning" : "good");
-  $("#srclbl").textContent = bad.length ? `${bad.length} source issue${bad.length > 1 ? "s" : ""}` : "All sources current";
+  const stale=Date.now()-new Date(D.as_of+"T21:00:00Z").getTime()>5*86400000;
+  const notice=$("#notice");
+  notice.hidden=!stale && !!D.gauges.spx.decision;
+  notice.textContent=(stale?"Historical snapshot from "+fdate(D.as_of)+". The readings may be out of date. ":"")+(!D.gauges.spx.decision?"First entries use the archived SPY and SOXX study through Oct 14, 2026. The next refresh rebuilds index results.":"");
+  $("#srcdot").className = "sdot " + (bad.length || stale ? "warning" : "good");
+  $("#srclbl").textContent = bad.length ? `${bad.length} source issue${bad.length > 1 ? "s" : ""}` : stale ? "Historical data" : "Sources available";
   const nxt = new Date(D.next_refresh_utc), T = (D.alerts && D.alerts.thresholds) || {}, gh = D.repo ? `https://github.com/${D.repo}` : null;
   const alertRows = Object.keys(T).map(id => `<li><span class="nm">${esc(D.gauges[id].name)}</span><span class="muted">at or below ${T[id].below} · at or above ${T[id].above}</span></li>`).join("");
   $("#srcpanel").innerHTML = `<h4>Updates</h4><p>Rebuilt automatically after every US trading day. Last build ${new Date(D.generated_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}; next around ${nxt.toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}. This page checks for new data on its own every 10 minutes.</p>${gh ? `<p><a href="${gh}/actions/workflows/refresh.yml" target="_blank" rel="noopener">Run a rebuild now on GitHub</a> (takes about 4 minutes)</p>` : ""}
     <h4>Email alerts</h4><ul>${alertRows}</ul>${gh ? `<p style="margin-top:6px"><a href="${gh}/edit/main/config/alerts.yaml" target="_blank" rel="noopener">Change thresholds</a> · <a href="${gh}/issues?q=label%3Agauge-alert" target="_blank" rel="noopener">Alert history</a></p>` : ""}
     <h4>Sources</h4><ul>${D.sources.map(s => `<li><span class="sdot ${s.ok ? "good" : "warning"}"></span><span class="nm">${esc(s.name)}${s.note ? `<small>${esc(s.note)}</small>` : ""}</span><span class="muted">${s.latest ? fdate(s.latest, { month: "short", day: "numeric" }) : ""}</span></li>`).join("")}</ul>`;
-  $("#foot").innerHTML = `<p><b>How to read this.</b> Scores rank today's fear against history using only what was known on each day. In the buy and caution zones each point is rarer: a 5 is more extreme than 97.5% of past days and a 1 than 99.9%. The tables report what followed similar readings; they are frequencies from the past, not forecasts, and the buy side is far better supported than the sell side. Inputs and zone edges were chosen on this same history, which flatters every number here to some degree. Not investment advice.</p><p>Data: Yahoo Finance, Cboe, FRED (Federal Reserve Z.1, ICE BofA), shillerdata.com, AAII, SSGA, Finnhub, Nebius. Updated automatically after each US trading day.</p>`;
+  $("#foot").innerHTML = `<p><b>Method.</b> Low scores indicate fear or low valuations. High sentiment scores prompt an exposure review. At the tails a score of 5 represents the most fearful 2.5% of the expanding history. Historical outcomes overlap. Choosing inputs on this history can overstate performance. No trades are placed.</p><p>Sources include Yahoo Finance, Cboe, FRED, Shiller, AAII, SSGA, Finnhub and Nebius.</p>`;
 }
 
 function route() {
   const h0 = location.hash.replace("#", ""), h = h0 === "lt" ? "fund" : h0, next = ["spx", "ai", "fund"].includes(h) ? h : null;
-  if (next !== view) openInd = null;
+  if (next !== view) {openInd = null; mode="first"; horizon="3m"; epSide=D?.gauges?.[next]?.zone.key==="caution"?"caution":"buy";}
+  if (next !== view && D?.gauges?.[next]) {
+    const g = D.gauges[next];
+    if (!g.decision && !studyFor(g).modes.first[g.zone.key]) mode = "days";
+  }
   view = next;
   if (!D) return;
   renderTiles(); renderDetail();

@@ -1,7 +1,7 @@
 # Market Gauges
 
-Contrarian buy/sell gauges for the S&P 500 and for AI and semiconductor stocks,
-plus a fundamentals gauge for the next decade. Live at
+Contrarian sentiment gauges for the S&P 500 and for AI and semiconductor stocks,
+plus a fundamentals gauge for the next decade. Production site
 <https://market-gauges.vercel.app/dashboard/>, rebuilt after every US session.
 
 The dashboard shows three tiles. Select one for the detail behind it; select any
@@ -13,25 +13,59 @@ row in the detail for that input's own chart and track record.
 | **AI & semiconductors** | 0–100 score from four volatility inputs, judged against the PHLX Semiconductor index | 1 to 12 months |
 | **Fundamentals** | 0–100 score (cheap to expensive) from five valuation measures, each read against all history and against its own last 30 years, with the 10-year return they imply | 5 to 10 years |
 
-0 is extreme fear (historically the time to buy), 100 is complacency. A score of
-10 or lower is the **buy zone**; 90 or higher is the **caution zone**.
+## Reading the dashboard
 
-Inside those two zones the scale is stretched (since 2026-11-21) so its ends stay
-rare: a 5 is more extreme than 97.5% of past days and a 1 than 99.9%. Before,
-the score was a plain percentile, so 1 meant "more fearful than 99% of days",
-which every sharp sell-off reached. The zone edges and everything between them
-are unchanged, so the same days count as buy and caution days and every
-evidence table is the same; only how far the needle travels inside a zone
-changed. On the 2026-11-20 close this moved the AI gauge from 1.3 to 3.6 and
-the S&P 500 from 7.4 to 8.6. For the AI gauge, nothing since 1998 has reached 1;
-March 2020 came closest at 1.4.
+The S&P and semiconductor dials run from extreme fear (0) to complacency
+(100). A score **at or below 10** prompts an entry review. A score **at or
+above 90** prompts an exposure review. Complacency alone has been a weak
+reason to sell. The software places no trades. The same unrounded tactical
+score drives the zone table, episodes and default alerts. A reading of 10.01
+displays as `>10` and stays outside extreme fear.
+
+Select either index to see these comparisons.
+
+- **First entry** starts an episode when a zone visit is more than 21 trading
+  sessions after the previous visit. **Every crossing** also includes returns
+  to the zone within an episode. **All days** gives more weight to long visits.
+  **Full coverage** filters first entries to days with all ranked inputs,
+  and restricts the any-day comparison to those same eligible dates.
+- **Timing and loss** use the next trading close as entry. The index return
+  is the price change over the following 21, 63, 126 or 252 sessions. Each low
+  is the lowest close relative to entry, including entry. Only complete
+  windows count. It is possible to finish with a gain after a large interim loss.
+  These are hypothetical overlapping windows, not a compounded portfolio.
+- **Staged entry** compares SPY or SOXX at the next close with thirds at that
+  close and 10 and 20 sessions later. Both exit 63 sessions after the first
+  purchase. These matched paths use adjusted ETF closes and uninvested cash
+  at the effective federal funds rate lagged two sessions, actual days over
+  360. Taxes, currency effects and trading costs are excluded. SOXX is a
+  proxy for the semiconductor index. The USD example is illustrative.
+- **Context** shows the last completed weekly close relative to the 40-week
+  average, 63-observation Baa spread widening, the 10-year less three-month
+  Treasury yield, and the ten-year valuation outlook. These cannot change an
+  alert or block an entry. The credit comparison in the context explanation
+  separates first fear entries using a three-calendar-day publication lag.
+  Historical valuation errors are shown separately
+  from the two model estimates.
+
+When an old data export is still present, the site marks the archived ETF
+comparison from `dashboard/reference.js` through 2026-10-14. The starts come
+from the 2026-11-20 episode list. ETF prices, distributions and DFF come from
+archive blob `fc48ad6836495678bf7f68ce7620563e5de20739`. Only the extreme zones
+have ETF estimates in that version. Other tabs in this fallback use the old
+index data from the signal close. Rebuilding replaces the fallback with daily
+index calculations. Older chart points are weekly and cannot restore crossings.
 
 ## Alerts and refreshing
 
 - **Email alerts.** When a gauge's score first closes at or below its lower
   threshold, or at or above its upper one, the nightly job opens a GitHub issue
   assigned to the repository owner, and GitHub emails it. The issue closes
-  itself (a second email) when the score leaves the range. Thresholds live in
+  itself when the score leaves the range. A repeat crossing in the same episode
+  keeps the on-screen banner but does not reopen the issue by default. Set
+  `notify_reentries: true` for every crossing. Custom thresholds affect the
+  issue statistics and loss tracking, while the dial zones stay fixed.
+  Thresholds live in
   [`config/alerts.yaml`](config/alerts.yaml), default 10 and 90 for both gauges;
   the dashboard's status menu links straight to the editor. The dashboard also
   shows a banner while an alert is active and marks the thresholds on each dial.
@@ -44,38 +78,44 @@ March 2020 came closest at 1.4.
 
 ## What "predictive" means here
 
-No market metric determines future returns. What this project does instead:
+The six S&P inputs and four SOX inputs retain their weights. Each input gets
+an expanding fear percentile after 504 observations. The gauge averages ranks
+within each group, averages the available groups equally, and reverses the
+expanding rank of that composite after 504 qualifying readings. At least two
+ranked inputs must be present. Short gaps can be filled from prior observations.
+When coverage changes, the effective weights can change. The square-root
+transformation inside each tail leaves the boundaries unchanged. A displayed 5
+corresponds to the most fearful 2.5% of the expanding history.
 
-- **Point in time.** Each input is ranked against its own history using only
-  data available on that day (expanding percentile, 2 years minimum). The score
-  is the average of those ranks within each group, then across groups, ranked
-  the same way.
-- **Odds, recomputed daily.** For every score zone the build measures what the
-  benchmark did 1, 3, 6 and 12 months later on every past day in that zone:
-  median, share positive, the middle 80% of outcomes, and the number of separate
-  episodes (the honest sample size, since daily windows overlap).
-- **Significance that respects clustering.** The p-value for a zone's excess
-  return comes from circularly shifting the signal against returns 400 times,
-  which keeps both series' autocorrelation and breaks only their alignment.
-- **Split-half check.** An edge has to have the same sign before and after 2010
-  to be graded "strong" or "moderate".
+The three-month stability panel compares the selected rule with all eligible
+days before and since 2010. It shows a one-sided p-value computed over every
+circular shift of the event mask, including the observed alignment. The
+direction tested is higher returns after fear and lower after complacency.
+The test needs 1,500 eligible dates and five observations. Each period needs
+five completed outcomes for an excess return. Single-input grades use every
+qualifying day from the signal close and require agreement across both periods
+for moderate or strong evidence. Returns overlap, sources can be revised, and
+inputs were selected using this history. The test does not adjust for that
+selection or establish a probability of profit.
 
-What that found (figures from the 2026-11-09 build; the dashboard always shows
-current ones):
+### Prospective comparison
 
-- **Buy side is real.** S&P 500 score ≤ 10: 51 episodes since 1994, +5.5% mean
-  over the next 3 months against +2.5% on any day, positive 79% of the time
-  against 70%, same sign in both halves, p < 0.01. Semis: +17.3% against +4.9%.
-- **Sell side is weak.** S&P 500 score ≥ 90: +0.7% over 3 months against +2.5%
-  (p ≈ 0.04). Returns after complacency were below average, not negative. For
-  semis it is not statistically distinguishable from chance at 3 months.
-- **Valuation is the long-horizon signal.** The blend of five valuation
-  measures, fitted out of sample, missed the subsequent 10-year return by 2.5
-  points a year on average, against 4.7 for the historical mean. It says almost
-  nothing about the next year, and it has run too pessimistic since 2009.
+The daily job preserves the first score, dated inputs, thresholds and active
+alert in `data/state/decision_log.json`. This file is committed by the refresh
+workflow and excluded from the Vercel site. Never add account or order data.
+Missed publications cannot be reconstructed by rerunning a backtest.
 
-Caveat that applies to all of it: inputs and zone edges were chosen on this same
-history, which flatters every number to some degree.
+- Every eligible Friday, freeze expanding regressions trained on at least 260
+  completed outcomes. Compare a linear gauge plus two extreme-zone flags with
+  VIX rank alone. For SOX, also add the rank of distance from its 40-week
+  average to the gauge regression. The target is the index price return from
+  the following week's close through week 14. The dashboard shows matched
+  root mean squared errors in percentage points. Lower is better.
+- On timely first alerts, freeze historical 10% and 20% loss frequencies.
+  Once 63 sessions after the next close have elapsed, compare these frequencies
+  with actual closing losses for the same completed alerts, separately by side.
+  A rebuild never replaces the original forecast. These tests start empty and
+  have no influence on the score.
 
 ## Every metric, and what happened to it
 
@@ -231,15 +271,15 @@ timing.
 .github/workflows/refresh.yml   02:00 UTC Tue–Sat (+ 10:00 UTC retry)
   └─ python -m signals.build
        fetch    Yahoo (indices, 503 members, AI basket) · Cboe (COR1M, VVIX, SKEW, put/call)
-                FRED (Z.1, corporate accounts, Baa, HY, 10y) · HYG, IEF, SPLV, SPHB, 9-day VIX, SPY volume (Yahoo) · shillerdata.com · Damodaran (NYU) · AAII · SSGA · Nebius · Finnhub
-       score    src/signals/gauges.py, model.py, fundamentals.py
+                FRED (Z.1, corporate accounts, Baa, HY, 10y, T10Y3M, DFF) · SOXX, SPY, HYG, IEF, SPLV, SPHB, 9-day VIX, SPY volume (Yahoo) · shillerdata.com · Damodaran (NYU) · AAII · SSGA · Nebius · Finnhub
+       score    src/signals/gauges.py, model.py, decision.py, fundamentals.py
        write    data/signals.json, data/signals_history.json, data/state/*
   └─ python -m signals.alerts --send   (GitHub issue when a threshold is crossed)
   └─ commit → Vercel redeploys dashboard/index.html
 ```
 
 The build re-downloads full history every run, so there is no database and a
-missed day heals itself. `data/state/` holds the two series that cannot be
+missed day of price history is recovered. `data/state/` holds the two series that cannot be
 re-downloaded (Cboe put/call, Nebius spot) and a last-good copy of the slow
 sources; if a source fails, the build uses that copy and the dashboard's
 "Sources" menu says so. Only a Yahoo failure stops the build, leaving the
@@ -255,7 +295,8 @@ and already set as repository secrets.
 make setup      # Python 3.11 venv + dependencies
 make signals    # rebuild data/signals.json (about 3 minutes)
 make serve      # http://127.0.0.1:8765/dashboard/
-make test       # unit tests
+make test       # Python unit tests
+node --test tests/dashboard.test.cjs  # rendering checks on the current export
 ```
 
 The bot commits `data/` every weekday: `git pull` before working, and do not
@@ -265,11 +306,11 @@ commit a locally built `data/signals.json` unless you mean to publish it.
 
 ```
 src/signals/    fetch.py · gauges.py (indicator definitions) · model.py (scoring, odds, evidence)
-                fundamentals.py · companies.py · alerts.py · build.py
-dashboard/      index.html (static; ECharts from cdnjs)
+                decision.py · fundamentals.py · companies.py · alerts.py · build.py
+dashboard/      index.html · decisions.css · decisions.js · reference.js
 config/         alerts.yaml (thresholds) · calendar.yaml (macro dates for the catalyst list)
 data/           signals.json · signals_history.json · state/
-tests/          test_signals.py
+tests/          test_signals.py · test_decision.py · dashboard.test.cjs
 ```
 
 The earlier four-gauge pipeline (v1) was removed on 2026-11-10. Its code, tests,

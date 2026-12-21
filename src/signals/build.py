@@ -56,7 +56,7 @@ def is_current(session) -> bool:
     try:
         d = json.loads(path.read_text())
         scored = [i for g in d["gauges"].values() for i in g["indicators"] if i["role"] == "scored"]
-        return (d["as_of"] == session.isoformat() and all(s["ok"] for s in d["sources"])
+        return (all("decision" in g for g in d["gauges"].values()) and d["as_of"] == session.isoformat() and all(s["ok"] for s in d["sources"])
                 and all(i["as_of"] == d["as_of"] for i in scored) and d.get("fundamentals") is not None)
     except Exception:  # noqa: BLE001 - an unreadable file is simply rebuilt
         return False
@@ -126,6 +126,8 @@ def main() -> None:
     pc = F.putcall(session, log)
     baa = soft("fred_baa10y", lambda: F.fred("BAA10Y"), "FRED BAA10Y")
     dgs10 = soft("fred_dgs10", lambda: F.fred("DGS10"), "FRED DGS10")
+    curve = soft("fred_t10y3m", lambda: F.fred("T10Y3M"), "FRED Treasury curve")
+    cash = soft("fred_dff", lambda: F.fred("DFF"), "FRED effective funds rate")
     z1 = soft("fred_z1", lambda: F.fred_many(FU.Z1), "FRED Z.1 accounts")
     corp = soft("fred_corporate", lambda: F.fred_many(FU.FRED), "FRED corporate accounts")
     sh = soft("shiller", F.shiller, "Shiller CAPE")
@@ -147,10 +149,18 @@ def main() -> None:
     extra = {"spy_vol": spy_vol, "aaii": aaii, "alloc": alloc, "hy": hy["BAMLH0A0HYM2"] if "BAMLH0A0HYM2" in hy else None,
              "flows": G.fund_flow_pct(flows, z1) if not flows.empty and not z1.empty else None}
     spx_inds, spx = G.spx_indicators(px, cboe, pc, members, baa["BAA10Y"] if "BAA10Y" in baa else None, extra)
-    g_spx, h_spx = G.build_gauge("spx", "S&P 500", "S&P 500", spx_inds, spx, G.SPX_PILLARS)
+    config = A.load_config()
+    def context(gid, ticker):
+        return dict(thresholds=config[gid], asset=ticker, etf=px.get(ticker),
+                    rate=cash.get("DFF"), curve=curve.get("T10Y3M"), credit=baa.get("BAA10Y"),
+                    vix=px.get("^VIX"), trial=gid == "ai")
+
+    g_spx, h_spx = G.build_gauge("spx", "S&P 500", "S&P 500", spx_inds, spx, G.SPX_PILLARS,
+                                context=context("spx", "SPY"))
     basket = px[[c for c in basket_syms if c in px]]
     ai_inds, sox = G.ai_indicators(px, basket)
-    g_ai, h_ai = G.build_gauge("ai", "AI & semiconductors", "PHLX Semiconductor index (SOX)", ai_inds, sox, G.AI_PILLARS)
+    g_ai, h_ai = G.build_gauge("ai", "AI & semiconductors", "PHLX Semiconductor index (SOX)", ai_inds, sox, G.AI_PILLARS,
+                              context=context("ai", "SOXX"))
     print(f"S&P {g_spx['score']} {g_spx['zone']['label']} · AI {g_ai['score']} {g_ai['zone']['label']}", flush=True)
 
     # ---- long-term layer
@@ -179,10 +189,12 @@ def main() -> None:
         "horizons": list(M.HORIZONS.values()),
         "zones": [{"key": k, "label": lab, "lo": lo, "hi": min(hi, 100)} for k, lab, lo, hi in M.ZONES],
         "gauges": {"spx": g_spx, "ai": g_ai}, "fundamentals": fund, "ai_context": ai_context,
-        "alerts": A.evaluate({"spx": g_spx, "ai": g_ai}, A.load_config()),
+        "alerts": A.evaluate({"spx": g_spx, "ai": g_ai}, config),
         "repo": os.environ.get("GITHUB_REPOSITORY") or _repo_slug(),
         "sources": log.rows,
     }
+    from signals.decision import record_snapshot
+    record_snapshot(DATA / "state" / "decision_log.json", out, {"spx": spx, "ai": sox})
     history = {"as_of": as_of.isoformat(), "spx": h_spx, "ai": h_ai, "fundamentals": fund_charts}
     DATA.mkdir(exist_ok=True)
     (DATA / "signals.json").write_text(json.dumps(M.clean(out), separators=(",", ":")))

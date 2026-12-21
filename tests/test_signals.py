@@ -34,7 +34,7 @@ def test_iv_percentile_and_rank():
 
 def test_zone_edges():
     assert M.zone_of(0)["key"] == "buy" and M.zone_of(9.99)["key"] == "buy"
-    assert M.zone_of(10)["key"] == "fear" and M.zone_of(25)["key"] == "neutral"
+    assert M.zone_of(10)["key"] == "buy" and M.zone_of(10.001)["key"] == "fear" and M.zone_of(25)["key"] == "neutral"
     assert M.zone_of(89.9)["key"] == "calm" and M.zone_of(90)["key"] == "caution" and M.zone_of(100)["key"] == "caution"
 
 
@@ -173,9 +173,13 @@ def test_transitions_fire_once_per_change():
 
 
 def test_issue_text_states_score_threshold_and_odds():
-    title, body = A.issue_text(_g("spx", 8), "below", 10.0, "https://x/")
-    assert title == "Buy alert: S&P 500 gauge at 8 (at or below 10)"
-    assert "79% of the time" in body and "https://x/#spx" in body and "not a forecast" in body
+    g = _g("spx", 8)
+    g["benchmark"] = "S&P 500"
+    g["decision"] = {"alert": {"stats": {"n": 36, "hit": 72.2, "mean": 3.76, "median": 4.46,
+                                         "worst": -36.56, "down10": 10}}}
+    title, body = A.issue_text(g, "below", 10.0, "https://x/")
+    assert title == "Fear alert: S&P 500 gauge at 8 (at or below 10)"
+    assert "72.2% of the time" in body and "https://x/#spx" in body and "next close" in body
 
 
 def test_alert_config_rejects_inverted_thresholds(tmp_path):

@@ -15,14 +15,13 @@ HORIZONS = {21: "1m", 63: "3m", 126: "6m", 252: "12m"}
 MIN_HISTORY = 504            # trading days before an indicator (or the composite) gets a percentile
 EPISODE_GAP = 21             # zone visits closer than this many trading days are one episode
 SPLIT = "2010-01-01"         # split-half stability check
-ZONES = [                    # key, label, lower bound (inclusive), upper bound (exclusive)
+ZONES = [                    # key, label, shared boundaries in zone_mask
     ("buy", "Extreme fear", 0, 10),
     ("fear", "Fear", 10, 25),
     ("neutral", "Neutral", 25, 75),
     ("calm", "Calm", 75, 90),
     ("caution", "Complacent", 90, 100.001),
 ]
-SEED = 20261109
 
 
 # ------------------------------------------------------------ primitives
@@ -56,9 +55,18 @@ def forward_returns(px: pd.Series) -> pd.DataFrame:
     return pd.DataFrame({h: (px.shift(-h) / px - 1) * 100 for h in HORIZONS})
 
 
+def zone_mask(score, key, lo, hi):
+    """Tactical and valuation bands, with both extreme thresholds inclusive."""
+    if key == "buy":
+        return (score >= lo) & (score <= hi)
+    if key == "fear":
+        return (score > lo) & (score < hi)
+    return (score >= lo) & (score < hi)
+
+
 def zone_of(score: float) -> dict:
     for key, label, lo, hi in ZONES:
-        if lo <= score < hi:
+        if zone_mask(score, key, lo, hi):
             return {"key": key, "label": label, "lo": lo, "hi": min(hi, 100)}
     return {"key": "neutral", "label": "Neutral", "lo": 25, "hi": 75}
 
@@ -124,7 +132,7 @@ def odds_table(score: pd.Series, px: pd.Series) -> dict:
     d = pd.concat([score.rename("s"), fw], axis=1, sort=True).dropna(subset=["s"])
     zones = []
     for key, label, lo, hi in ZONES:
-        m = (d.s >= lo) & (d.s < hi)
+        m = zone_mask(d.s, key, lo, hi)
         zones.append({"key": key, "label": label, "lo": lo, "hi": min(hi, 100), "days": int(m.sum()),
                       "episodes": count_episodes(m.values),
                       "h": {HORIZONS[h]: _stats(d.loc[m, h]) for h in HORIZONS}})
@@ -132,22 +140,18 @@ def odds_table(score: pd.Series, px: pd.Series) -> dict:
             "zones": zones, "base": {HORIZONS[h]: _stats(d[h]) for h in HORIZONS}}
 
 
-def _shift_p(x: np.ndarray, y: np.ndarray, mask_fn, sign: float, n: int = 400, minshift: int = 252) -> float | None:
-    """One-sided p-value for a tail's excess forward return, from circular shifts of the signal.
-
-    Shifting keeps both series' autocorrelation (overlapping windows, clustered
-    signals) and only breaks their alignment, so it does not overstate significance.
-    """
-    ok = ~(np.isnan(x) | np.isnan(y))
-    x, y = x[ok], y[ok]
-    if len(x) < 1500 or mask_fn(x).sum() < 20:
+def shift_p(mask: np.ndarray, y: np.ndarray, sign: float) -> float | None:
+    """One-sided rank among all circular shifts, including the observed alignment."""
+    if len(y) < 1500 or mask.sum() < 5:
         return None
-    base = y.mean()
-    obs = sign * (y[mask_fn(x)].mean() - base)
-    rng = np.random.default_rng(SEED)
-    sims = np.array([sign * (y[mask_fn(np.roll(x, k))].mean() - base)
-                     for k in rng.integers(minshift, len(x) - minshift, n)])
-    return round(float((sims >= obs).mean()), 3)
+    weighted = np.fft.rfft(y - y.mean()) * np.fft.rfft(mask.astype(float)).conj()
+    sims = sign * np.fft.irfft(weighted, n=len(y)) / mask.sum()
+    return float(np.mean(sims >= sims[0] - 1e-10))
+
+
+def _shift_p(x, y, mask_fn, sign):
+    ok = np.isfinite(x) & np.isfinite(y)
+    return shift_p(mask_fn(x[ok]), y[ok], sign)
 
 
 def tail_evidence(level: pd.Series, px: pd.Series, lo_cut: float, hi_cut: float, horizons=(21, 63, 126, 252)) -> dict:
@@ -166,11 +170,11 @@ def tail_evidence(level: pd.Series, px: pd.Series, lo_cut: float, hi_cut: float,
             sub = y[m].dropna()
             if len(sub) < 5:
                 continue
-            pre, post = d.loc[:SPLIT], d.loc[SPLIT:]
+            pre, post = d[d.index < SPLIT], d[d.index >= SPLIT]
             def ex(part):
                 mm = mask_fn(part.x.values)
                 yy = part[h]
-                return None if mm.sum() < 5 or yy[mm].dropna().empty else round(float(yy[mm].mean() - yy.mean()), 1)
+                return None if yy[mm].count() < 5 else round(float(yy[mm].mean() - yy.mean()), 1)
             res["h"][HORIZONS[h]] = {
                 "mean": round(float(sub.mean()), 1), "hit": round(float((sub > 0).mean() * 100)),
                 "excess": round(float(sub.mean() - y.mean()), 1), "base_mean": round(float(y.mean()), 1),
@@ -194,7 +198,7 @@ def grade(side: dict, want: str) -> str:
         return "none"
     sgn = 1 if want == "above" else -1
     halves = [v for v in (h.get("pre"), h.get("post")) if v is not None]
-    agree = bool(halves) and all(sgn * v > 0 for v in halves)
+    agree = len(halves) == 2 and all(sgn * v > 0 for v in halves)
     if sgn * h["excess"] <= 0:
         return "none"
     if p <= 0.02 and agree:
@@ -220,7 +224,7 @@ def split_odds(score: pd.Series, px: pd.Series, flag: pd.Series, cut: float = 10
 
 def episodes(score: pd.Series, px: pd.Series, cut: float, below: bool = True) -> list[dict]:
     """Every visit to a zone, with what the benchmark did from the first day in it."""
-    s = score.dropna()
+    s = score.reindex(px.index)
     m = (s <= cut) if below else (s >= cut)
     idx = np.flatnonzero(m.values)
     if len(idx) == 0:

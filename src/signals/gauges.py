@@ -40,7 +40,7 @@ AI_BASKET = {
     "Neocloud & infrastructure": ["CRWV", "NBIS", "VRT"],
     "Power": ["GEV", "CEG", "VST", "BE"],
 }
-INDEX_SYMBOLS = ["^GSPC", "^VIX", "^VIX3M", "^VXN", "^SOX", "^NDX", "SMH", "^VIX9D", "HYG", "IEF", "SPLV", "SPHB", "SPY"]
+INDEX_SYMBOLS = ["^GSPC", "^VIX", "^VIX3M", "^VXN", "^SOX", "^NDX", "SMH", "^VIX9D", "HYG", "IEF", "SPLV", "SPHB", "SPY", "SOXX"]
 
 SPX_PILLARS = {"Volatility": ["vix", "vix_ivp", "vix_ts", "vrp"], "Options positioning": ["pc_equity", "cor1m"]}
 AI_PILLARS = {"Semis & Nasdaq volatility": ["sox_rv", "vxn"], "Market stress": ["vix", "vix_ts"]}
@@ -340,7 +340,7 @@ def ai_indicators(px: pd.DataFrame, basket: pd.DataFrame) -> tuple[list[Ind], pd
 
 
 def build_gauge(gid: str, name: str, benchmark: str, inds: list[Ind], px: pd.Series, pillars: dict[str, list[str]],
-                with_history: bool = True) -> tuple[dict, dict]:
+                with_history: bool = True, *, context: dict | None = None) -> tuple[dict, dict]:
     """Score one gauge and assemble everything the dashboard shows for it."""
     cal = px.index
     fear_pct = {}
@@ -360,14 +360,14 @@ def build_gauge(gid: str, name: str, benchmark: str, inds: list[Ind], px: pd.Ser
     def delta(n):
         return round(now - float(score.iloc[-1 - n]), 1) if len(score) > n else None
 
-    in_zone = (score >= zone["lo"]) & (score < (zone["hi"] if zone["hi"] < 100 else 100.001))
+    in_zone = M.zone_mask(score, zone["key"], zone["lo"], 100.001 if zone["hi"] == 100 else zone["hi"])
     run = 0
     for v in in_zone.values[::-1]:
         if not v:
             break
         run += 1
     scored_ids = [c for cols in pillars.values() for c in cols]
-    live = int(fear_pct[scored_ids].ffill(limit=5).loc[last].notna().sum())
+    live = int(fear_pct.reindex(columns=scored_ids).ffill(limit=5).loc[last].notna().sum())
     rows = []
     for i in inds:
         s = i.series.reindex(cal)
@@ -380,7 +380,7 @@ def build_gauge(gid: str, name: str, benchmark: str, inds: list[Ind], px: pd.Ser
         rows.append({
             "id": i.id, "name": i.name, "unit": i.unit, "nd": i.nd, "fear": i.fear, "role": i.role,
             "pillar": i.pillar, "what": i.what, "why": i.why, "source": i.source,
-            "value": round(float(v.iloc[-1]), i.nd + 1), "as_of": (i.last or v.index[-1]).date().isoformat(),
+            "value": float(v.iloc[-1]), "as_of": (i.last or v.index[-1]).date().isoformat(),
             "stale": bool((last - (i.last or v.index[-1])).days > i.gap),
             "score": round(float(level.iloc[-1]), 1) if len(level) else None,
             "since": v.index[0].date().isoformat(),
@@ -405,7 +405,7 @@ def build_gauge(gid: str, name: str, benchmark: str, inds: list[Ind], px: pd.Ser
                                    "its history to date."})
     gauge = {
         "id": gid, "name": name, "benchmark": benchmark, "as_of": last.date().isoformat(),
-        "score": round(now, 1), "zone": zone, "zone_days": run,
+        "score": now, "zone": zone, "zone_days": run,
         "chg": {"d1": delta(1), "w1": delta(5), "m1": delta(21)},
         "coverage": {"live": live, "of": len(scored_ids)},
         "price": round(float(px.iloc[-1]), 2),
@@ -421,12 +421,18 @@ def build_gauge(gid: str, name: str, benchmark: str, inds: list[Ind], px: pd.Ser
         "checks": checks,
         "indicators": rows,
         "episodes": {"buy": M.episodes(score, px, 10, True)[::-1], "caution": M.episodes(score, px, 90, False)[::-1]},
-        "spark": [round(float(v), 1) for v in score.iloc[-126:].values],
+        "spark": score.iloc[-126:].tolist(),
     }
+    from signals import decision
+    gauge["decision"] = decision.analyze(
+        score, px, comp["n"].eq(len(scored_ids)), **(context or {}))
+    for rows in gauge["episodes"].values():
+        for row in rows:
+            row["next"] = decision.next_entry(px, pd.Timestamp(row["start"]))
     hist = {}
     if with_history:
         axis = M.thin(score.index)
-        hist = {"dates": [d.date().isoformat() for d in axis], "score": M.series_list(score, axis, 1),
+        hist = {"dates": [d.date().isoformat() for d in axis], "score": score.reindex(axis).tolist(),
                 "price": M.series_list(px, axis, 2), "ind": {}}
         for i in inds:
             hist["ind"][i.id] = M.series_list(i.series.reindex(cal), axis, i.nd + 1)
