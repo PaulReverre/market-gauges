@@ -1,6 +1,7 @@
 {
  "spx": {
-  "active": "none"
+  "active": "above",
+  "above": "90.0@2026-12-23"
  },
  "ai": {
   "active": "none"
